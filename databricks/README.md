@@ -194,3 +194,69 @@ needs declared in its manifest. Fork this repository into your GitHub account or
 match (`package Acme.Warehouse` lives at `github.com/acme/warehouse`), change the translator's dialect and the client's
 endpoints, and `osy publish`. The query plan conformance cases — every plan, and the rows it must return — are what to
 hold your translator to.
+
+## Examples
+
+Taken from this package's own tests, which compile and run on every release.
+
+```osy
+using Osysharp.Http;
+
+[Test(Workspace)]
+void a_count_is_one_statement_sent_with_the_apps_token() {
+  Http.Post.Stub((url, body, headers) => {
+    Assert.Equal("https://adb-1234567890123456.7.azuredatabricks.net/api/2.0/sql/statements", url);
+    Assert.Equal("Bearer dapi-test-token", headers["Authorization"]);
+    Assert.Contains("COUNT(", body);
+    Assert.Contains("\"warehouse_id\":\"wh-1\"", body);
+    return new HttpResponse { StatusCode = 200, Body = Finished("count(1)", "LONG", "2") };
+  });
+
+  Assert.Equal(2, Order.Count());
+}
+```
+
+From [`tests/databricks.test.osy`](tests/databricks.test.osy).
+
+```osy
+using Osysharp.Http;
+
+[Test(Workspace)]
+void an_update_is_one_statement_and_answers_the_rows_the_warehouse_changed() {
+  Http.Post.Stub((url, body, headers) => {
+    Assert.Contains("UPDATE", body);
+    Assert.Contains("North", body);
+    return new HttpResponse { StatusCode = 200, Body = Finished("num_affected_rows", "LONG", "3") };
+  });
+
+  Assert.Equal(3, Order.Where(o => o.Region == "North").Update(o => { o.Total = 0m; }));
+}
+```
+
+From [`tests/databricks.test.osy`](tests/databricks.test.osy).
+
+```osy
+using Osysharp.Http;
+
+[Test(Workspace)]
+void a_statement_the_warehouse_refuses_is_an_external_service_failure_naming_the_workspace() {
+  Http.Post.Stub((url, body) => new HttpResponse { StatusCode = 403, Body = "{\"error_code\":\"PERMISSION_DENIED\"}" });
+
+  var e = Assert.Throws<ExternalServiceException>(() => Order.Count());
+  Assert.Contains("Databricks answered 403", e.Message);
+  Assert.Contains("adb-1234567890123456.7.azuredatabricks.net", e.Message);
+}
+```
+
+From [`tests/databricks.test.osy`](tests/databricks.test.osy).
+
+## Learn more
+
+- [The Osysharp.Warehouses.Databricks reference](https://osysharp.com/reference/config/databricks/)
+- [Osysharp.Warehouses.Databricks in the package catalogue](https://osysharp.com/packages/#osysharp-warehouses-databricks)
+- [The Osy# reference](https://osysharp.com/reference/) — the language, the runtime and every kit
+- [`llms-full.txt`](https://osysharp.com/llms-full.txt) — the whole reference and specification as one Markdown file, for a coding agent
+
+## Licence
+
+MIT — see [`LICENSE`](LICENSE).
