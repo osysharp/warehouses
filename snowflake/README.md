@@ -203,3 +203,59 @@ declared in its manifest. Fork this repository into your GitHub account or organ
 (`package Acme.Warehouse` lives at `github.com/acme/warehouse`), change the translator's dialect and the client's
 endpoints, and `osy publish`. The query plan conformance cases — every plan, and the rows it must return — are what to
 hold your translator to.
+
+## Examples
+
+Taken from this package's own tests, which compile and run on every release.
+
+```osy
+using Osysharp.Http;
+
+[Test(Account)]
+void a_count_is_one_statement_signed_with_a_key_pair_jwt() {
+  Http.Post.Stub((url, body, headers) => {
+    Assert.Equal("https://myorg-myaccount.snowflakecomputing.com/api/v2/statements", url);
+    Assert.Equal("KEYPAIR_JWT", headers["X-Snowflake-Authorization-Token-Type"]);
+    // A JWT — header, claims, signature — made from the stubbed key.
+    Assert.StartsWith("Bearer ey", headers["Authorization"]);
+    Assert.Equal(3, headers["Authorization"].Split('.').Length);
+    Assert.Contains("COUNT(", body);
+    Assert.Contains("\"warehouse\":\"ANALYTICS_WH\"", body);
+    return new HttpResponse { StatusCode = 200, Body = Finished("COUNT(*)", "2") };
+  });
+
+  Assert.Equal(2, Order.Count());
+}
+```
+
+From [`tests/snowflake.test.osy`](tests/snowflake.test.osy).
+
+```osy
+using Osysharp.Http;
+
+[Test(Account)]
+void an_update_is_one_statement_and_answers_the_rows_snowflake_reports() {
+  Http.Post.Stub((url, body, headers) => {
+    Assert.Contains("UPDATE", body);
+    return new HttpResponse { StatusCode = 200, Body =
+      "{\"code\":\"090001\",\"statementHandle\":\"01b-update\",\"resultSetMetaData\":{\"numRows\":1,\"rowType\":[],"
+      + "\"partitionInfo\":[{\"rowCount\":1}]},\"data\":[[\"3\",\"0\"]],"
+      + "\"stats\":{\"numRowsInserted\":0,\"numRowsUpdated\":3,\"numRowsDeleted\":0,\"numDuplicateRowsUpdated\":0}}" };
+  });
+
+  Assert.Equal(3, Order.Where(o => o.Region == "North").Update(o => { o.Total = 0m; }));
+}
+```
+
+From [`tests/snowflake.test.osy`](tests/snowflake.test.osy).
+
+## Learn more
+
+- [The Osysharp.Warehouses.Snowflake reference](https://osysharp.com/reference/config/snowflake/)
+- [Osysharp.Warehouses.Snowflake in the package catalogue](https://osysharp.com/packages/#osysharp-warehouses-snowflake)
+- [The Osy# reference](https://osysharp.com/reference/) — the language, the runtime and every kit
+- [`llms-full.txt`](https://osysharp.com/llms-full.txt) — the whole reference and specification as one Markdown file, for a coding agent
+
+## Licence
+
+MIT — see [`LICENSE`](LICENSE).
