@@ -1,0 +1,328 @@
+namespace Osysharp.Warehouses.Snowflake;
+
+using Osysharp.Sources;
+
+public partial class SnowflakeSql {
+  // An expression of the plan as Snowflake SQL: operators, calls, the type each has, and the functions they map to.
+
+  string Expr(PlanExpr e, QueryPlan plan, List<BoundValue> bound) {
+    if (e.Kind == "Column") { return Col(e.Name ?? "", plan, bound); }
+    // A column of the row the nested read is directly inside — the root, or the nested read around this one.
+    if (e.Kind == "Outer") { return Quote(aliases.Count >= 2 ? aliases[aliases.Count - 2] : "r") + "." + Quote(e.Name ?? ""); }
+    // A column of the row that WOULD have been inserted — the merge's source side, SQL's EXCLUDED.
+    if (e.Kind == "Incoming") {
+      if (incoming == null) { throw new ValidationException("an Incoming column is read only while a collision is merged."); }
+      return Quote(incoming) + "." + Quote(e.Name ?? "");
+    }
+    if (e.Kind == "Subquery") { return Nested(e, plan, bound); }
+    // A window value, computed over the rows the statement reads.
+    if (e.Kind == "Window") { return Window(e, plan, bound); }
+    if (e.Kind == "Aggregate") { return Aggregate(e.Function ?? "", e.Column, plan, bound); }
+    if (e.Kind == "Literal") { return Literal(e.Type ?? "null", e.Value, bound); }
+    if (e.Kind == "Compare") {
+      var op = e.Op ?? "=";
+      var negated = negations % 2 == 1;
+      // The author's condition answers C#'s `==`/`!=` over a null. A plan carries no nullability, so every operand
+      // but a literal may be null. Each form writes its operands in the order the statement reads them, so values bind in
+      // that order.
+      if (!rule && op == "<>") { return "(" + Side(e.Args[0], plan, bound) + " IS DISTINCT FROM " + Side(e.Args[1], plan, bound) + ")"; }
+      if (!rule && op == "=" && negated) {
+        return "(" + Side(e.Args[0], plan, bound) + " IS NOT DISTINCT FROM " + Side(e.Args[1], plan, bound) + ")";
+      }
+      if (!rule && op == "=" && e.Args[0].Kind != "Literal" && e.Args[1].Kind != "Literal") {
+        var equal = Side(e.Args[0], plan, bound) + " = " + Side(e.Args[1], plan, bound);
+        var bothNull = Side(e.Args[0], plan, bound) + " IS NULL AND " + Side(e.Args[1], plan, bound) + " IS NULL";
+        return "(" + equal + " OR (" + bothNull + "))";
+      }
+      var left = Side(e.Args[0], plan, bound);
+      var right = Side(e.Args[1], plan, bound);
+      if (!rule && negated && op != "=") { return "COALESCE((" + left + " " + op + " " + right + "), FALSE)"; }
+      return "(" + left + " " + op + " " + right + ")";
+    }
+    if (e.Kind == "And") { return "(" + Joined(e.Args, " AND ", plan, bound) + ")"; }
+    if (e.Kind == "Or") { return "(" + Joined(e.Args, " OR ", plan, bound) + ")"; }
+    if (e.Kind == "Not") {
+      negations = negations + 1;
+      var inner = Expr(e.Args[0], plan, bound);
+      negations = negations - 1;
+      return "(NOT " + inner + ")";
+    }
+    if (e.Kind == "IsNull") { return "(" + Expr(e.Args[0], plan, bound) + " IS NULL)"; }
+    if (e.Kind == "In") {
+      var target = Side(e.Args[0], plan, bound);
+      List<string> values = [];
+      var index = 0;
+      foreach (var arg in e.Args) {
+        if (index > 0) { values.Add(Expr(arg, plan, bound)); }
+        index = index + 1;
+      }
+      var inList = "(" + target + " IN (" + string.Join(", ", values) + "))";
+      // Under a NOT in the author's condition, two-valued: C#'s `!list.Contains(x)` is true for a null x.
+      if (!rule && negations % 2 == 1) { return "COALESCE(" + inList + ", FALSE)"; }
+      return inList;
+    }
+    if (e.Kind == "StartsWith" || e.Kind == "EndsWith" || e.Kind == "Contains") {
+      var text = Side(e.Args[0], plan, bound);
+      var pattern = Expr(e.Args[1], plan, bound);
+      return e.Kind.ToUpper() + "(" + text + ", " + pattern + ")";
+    }
+    // Arithmetic.
+    if (e.Kind == "Arith") {
+      var left = Expr(e.Args[0], plan, bound);
+      var right = Expr(e.Args[1], plan, bound);
+      var op = e.Op ?? "+";
+      // Snowflake divides whole numbers into a decimal; C# truncates toward zero, and so does TRUNC. A remainder keeps the
+      // sign of the number divided in both.
+      if (op == "/" && IsWhole(ExprType(e.Args[0], plan)) && IsWhole(ExprType(e.Args[1], plan))) {
+        return "TRUNC(" + left + " / " + right + ")";
+      }
+      return "(" + left + " " + op + " " + right + ")";
+    }
+    if (e.Kind == "Call") {
+      if (e.Function == "Math.Round" && e.Args.Count >= 2) { return Round(e, plan, bound); }
+      // The functions of two or three operands. Each operand is written where the statement reads it, so a null
+      // test and the value are two readings, and their values bind twice, in order.
+      if (e.Function == "Math.Min" || e.Function == "Math.Max") {
+        // Null in, null out — LEAST and GREATEST are written with a null test, so no engine's own rule for a null decides.
+        var nulls = "(" + Expr(e.Args[0], plan, bound) + " IS NULL OR " + Expr(e.Args[1], plan, bound) + " IS NULL)";
+        var chosen = (e.Function == "Math.Min" ? "LEAST(" : "GREATEST(") + Expr(e.Args[0], plan, bound) + ", " + Expr(e.Args[1], plan, bound) + ")";
+        return "(CASE WHEN " + nulls + " THEN NULL ELSE " + chosen + " END)";
+      }
+      if (e.Function == "Math.Pow") {
+        // A double's answers, IEEE's: 0 to a negative power is infinity and a negative base to a fraction is NaN, where
+        // POWER would fail the statement.
+        var zero = "CAST(" + Expr(e.Args[0], plan, bound) + " AS FLOAT) = 0 AND CAST(" + Expr(e.Args[1], plan, bound) + " AS FLOAT) < 0";
+        var fraction = "CAST(" + Expr(e.Args[0], plan, bound) + " AS FLOAT) < 0 AND CAST(" + Expr(e.Args[1], plan, bound)
+          + " AS FLOAT) <> TRUNC(CAST(" + Expr(e.Args[1], plan, bound) + " AS FLOAT))";
+        var power = "POWER(CAST(" + Expr(e.Args[0], plan, bound) + " AS FLOAT), CAST(" + Expr(e.Args[1], plan, bound) + " AS FLOAT))";
+        return "(CASE WHEN " + zero + " THEN 'inf'::FLOAT WHEN " + fraction + " THEN 'NaN'::FLOAT ELSE " + power + " END)";
+      }
+      if (e.Function == "Math.Sqrt") {
+        var negative = "CAST(" + Expr(e.Args[0], plan, bound) + " AS FLOAT) < 0";
+        return "(CASE WHEN " + negative + " THEN 'NaN'::FLOAT ELSE SQRT(CAST(" + Expr(e.Args[0], plan, bound) + " AS FLOAT)) END)";
+      }
+      if (e.Function == "Math.Clamp") {
+        var anyNull = Expr(e.Args[0], plan, bound) + " IS NULL OR " + Expr(e.Args[1], plan, bound) + " IS NULL OR " + Expr(e.Args[2], plan, bound) + " IS NULL";
+        var ordered = Expr(e.Args[1], plan, bound) + " <= " + Expr(e.Args[2], plan, bound);
+        var clamped = "LEAST(GREATEST(" + Expr(e.Args[0], plan, bound) + ", " + Expr(e.Args[1], plan, bound) + "), " + Expr(e.Args[2], plan, bound) + ")";
+        // C# throws when min > max. Casting text that is not a number fails the statement, and it reads the operand, so no
+        // engine can fold it into a failure of every statement.
+        var failure = "TO_NUMBER(CONCAT('Math.Clamp needs min <= max, got min ', " + Expr(e.Args[1], plan, bound) + "), 38, 0)";
+        return "(CASE WHEN " + anyNull + " THEN NULL WHEN " + ordered + " THEN " + clamped + " ELSE " + failure + " END)";
+      }
+      // Date arithmetic, as C#'s DateTime does it. A whole amount is DATEADD's own; a fraction is added as
+      // microseconds, truncated toward zero, which is what C# keeps of it in a value a column can hold. DATEADD of a month
+      // or a year lands on the last day of a shorter month, as C#'s AddMonths does. The amount is written before the date,
+      // so it binds first.
+      if (e.Function == "Date.AddDays" || e.Function == "Date.AddHours" || e.Function == "Date.AddMinutes"
+          || e.Function == "Date.AddSeconds" || e.Function == "Date.AddMilliseconds" || e.Function == "Date.AddMonths"
+          || e.Function == "Date.AddYears") {
+        var function = e.Function ?? "";
+        var unit = function.Substring(8).ToLower();
+        unit = unit.Substring(0, unit.Length - 1);
+        if (function == "Date.AddMonths" || function == "Date.AddYears" || IsWhole(ExprType(e.Args[1], plan))) {
+          var amount = Expr(e.Args[1], plan, bound);
+          return "DATEADD(" + unit + ", " + amount + ", " + Expr(e.Args[0], plan, bound) + ")";
+        }
+        var perUnit = function == "Date.AddDays" ? "86400000000" : function == "Date.AddHours" ? "3600000000"
+          : function == "Date.AddMinutes" ? "60000000" : function == "Date.AddSeconds" ? "1000000" : "1000";
+        var fraction = "CAST(TRUNC(" + Expr(e.Args[1], plan, bound) + " * " + perUnit + ") AS BIGINT)";
+        return "DATEADD(microsecond, " + fraction + ", " + Expr(e.Args[0], plan, bound) + ")";
+      }
+      // Case by the map the plan carries — .NET's, where Snowflake's own UPPER is the full mapping
+      // (`ß` → `SS`) — and a UTF-16 length: a character outside the Basic Multilingual Plane is two units, one to LENGTH.
+      // Conversions, by the operand's type.
+      if ((e.Function ?? "").StartsWith("Convert.") || (e.Function ?? "").StartsWith("Cast.")) { return Conversion(e, plan, bound); }
+      if (e.Function == "Text.Upper" || e.Function == "Text.Lower") {
+        if (plan.CaseMap == null) { throw new ValidationException("a plan calling " + (e.Function ?? "") + " carries CaseMap — the platform's case mapping."); }
+        var mapped = Expr(e.Args[0], plan, bound);
+        var upper = e.Function == "Text.Upper";
+        bound.Add(new BoundValue { Value = upper ? plan.CaseMap.UpperFrom : plan.CaseMap.LowerFrom });
+        bound.Add(new BoundValue { Value = upper ? plan.CaseMap.UpperTo : plan.CaseMap.LowerTo });
+        return "TRANSLATE(" + mapped + ", ?, ?)";
+      }
+      if (e.Function == "Text.Length") {
+        var counted = Expr(e.Args[0], plan, bound);
+        var astral = Expr(e.Args[0], plan, bound);
+        bound.Add(new BoundValue { Value = AboveTheBmp });
+        return "(LENGTH(" + counted + ") + REGEXP_COUNT(" + astral + ", ?))";
+      }
+      // Text.
+      if (e.Function == "Text.TrimStart" || e.Function == "Text.TrimEnd" || (e.Function == "Text.Trim" && e.Args.Count == 2)) {
+        var trimmer = e.Function == "Text.TrimStart" ? "LTRIM(" : e.Function == "Text.TrimEnd" ? "RTRIM(" : "TRIM(";
+        var target = Expr(e.Args[0], plan, bound);
+        // The characters named, or every one .NET calls whitespace — bound after the operand, in the order they are read.
+        if (e.Args.Count == 2) { return trimmer + target + ", " + Expr(e.Args[1], plan, bound) + ")"; }
+        bound.Add(new BoundValue { Value = DotNetWhitespace });
+        return trimmer + target + ", ?)";
+      }
+      if (e.Function == "Text.Replace") {
+        // Null in, null out; an empty search string fails the read, as C# throws; otherwise REPLACE, which is ordinal. Each
+        // part is written in the order the statement reads it, so its values bind in that order.
+        var anyNull = "(" + Expr(e.Args[0], plan, bound) + " IS NULL OR " + Expr(e.Args[1], plan, bound) + " IS NULL OR "
+          + Expr(e.Args[2], plan, bound) + " IS NULL)";
+        var empty = "LENGTH(" + Expr(e.Args[1], plan, bound) + ") = 0";
+        // The failure is cast back to text, so the CASE has one type: its branches are text, and only this one never answers.
+        var failure = "CAST(TO_NUMBER(CONCAT('Text.Replace needs a search string that is not empty, in ', " + Expr(e.Args[0], plan, bound) + "), 38, 0) AS VARCHAR)";
+        var replaced = "REPLACE(" + Expr(e.Args[0], plan, bound) + ", " + Expr(e.Args[1], plan, bound) + ", " + Expr(e.Args[2], plan, bound) + ")";
+        return "(CASE WHEN " + anyNull + " THEN NULL WHEN " + empty + " THEN " + failure + " ELSE " + replaced + " END)";
+      }
+      // A missing string is empty and blank, as C#'s `IsNullOrEmpty` and `IsNullOrWhiteSpace` answer.
+      if (e.Function == "Text.IsEmpty") { return "(COALESCE(" + Expr(e.Args[0], plan, bound) + ", '') = '')"; }
+      if (e.Function == "Text.IsBlank") {
+        var blank = Expr(e.Args[0], plan, bound);
+        bound.Add(new BoundValue { Value = DotNetWhitespace });
+        return "(TRIM(COALESCE(" + blank + ", ''), ?) = '')";
+      }
+      if (e.Function == "Text.Like") {
+        // The platform's pattern language escapes with a backslash, which Snowflake's LIKE has no default for.
+        var subject = Expr(e.Args[0], plan, bound);
+        var pattern = Expr(e.Args[1], plan, bound);
+        bound.Add(new BoundValue { Value = "\\" });
+        return "(" + subject + " LIKE " + pattern + " ESCAPE ?)";
+      }
+      if (e.Function == "Text.Trim") {
+        // The operand's own values bind first, then the characters: positional, in the order the statement reads them.
+        var trimmed = Expr(e.Args[0], plan, bound);
+        bound.Add(new BoundValue { Value = DotNetWhitespace });
+        return "TRIM(" + trimmed + ", ?)";
+      }
+      return Call(e.Function ?? "", Expr(e.Args[0], plan, bound));
+    }
+    // Text joined to text: a null part is the empty string, as C#'s `+` reads it — `||` alone would null the whole.
+    if (e.Kind == "Concat") {
+      List<string> parts = [];
+      foreach (var part in e.Args) { parts.Add("COALESCE(" + Expr(part, plan, bound) + ", '')"); }
+      return "(" + string.Join(" || ", parts) + ")";
+    }
+    if (e.Kind == "Negate") { return "(-" + Expr(e.Args[0], plan, bound) + ")"; }
+    if (e.Kind == "Coalesce") { return "COALESCE(" + Joined(e.Args, ", ", plan, bound) + ")"; }
+    if (e.Kind == "Case") {
+      var condition = Expr(e.Args[0], plan, bound);
+      var then = Expr(e.Args[1], plan, bound);
+      var otherwise = Expr(e.Args[2], plan, bound);
+      return "(CASE WHEN " + condition + " THEN " + then + " ELSE " + otherwise + " END)";
+    }
+    throw new ValidationException("query plan 1.3 has no expression kind '" + e.Kind + "'.");
+  }
+
+  string Joined(List<PlanExpr> args, string separator, QueryPlan plan, List<BoundValue> bound) {
+    List<string> parts = [];
+    foreach (var arg in args) { parts.Add(Expr(arg, plan, bound)); }
+    return string.Join(separator, parts);
+  }
+
+  // One side of a comparison: a string column compares ordinally.
+  string Side(PlanExpr e, QueryPlan plan, List<BoundValue> bound) {
+    if (e.Kind == "Column") { return Ordered(e.Name ?? "", plan, bound); }
+    // An Outer column is typed by the plan it names a row of.
+    if (e.Kind == "Outer") { return OrderedAs(Expr(e, plan, bound), e.Name ?? "", outers[outers.Count - 1]); }
+    // A computed string — a Concat, a ?? of strings, a ?: between two — compares ordinally too.
+    if (ExprType(e, plan) == "string") { return "COLLATE(" + Expr(e, plan, bound) + ", 'utf8')"; }
+    return Expr(e, plan, bound);
+  }
+
+  string Ordered(string column, QueryPlan plan, List<BoundValue> bound) {
+    return OrderedAs(Col(column, plan, bound), column, plan);
+  }
+
+  // A column reference, compared and ordered ordinally when the column is a string.
+  string OrderedAs(string reference, string column, QueryPlan plan) {
+    if (TypeOf(column, plan) == "string") { return "COLLATE(" + reference + ", 'utf8')"; }
+    return reference;
+  }
+
+  string TypeOf(string column, QueryPlan plan) {
+    foreach (var name in plan.ColumnTypes.Keys) {
+      if (name == column) { return plan.ColumnTypes[name]; }
+    }
+    return "";
+  }
+
+  // The plan type an expression answers as — which decides whether a division is of whole numbers.
+  string ExprType(PlanExpr e, QueryPlan plan) {
+    if (e.Kind == "Column") { return TypeOf(e.Name ?? "", plan); }
+    if (e.Kind == "Literal") { return e.Type ?? ""; }
+    // An Outer column's type is the enclosing plan's; a nested read answers a bool, a count or its column's type.
+    if (e.Kind == "Outer") { return TypeOf(e.Name ?? "", outers[outers.Count - 1]); }
+    if (e.Kind == "Subquery") {
+      if (e.Op == "Exists") { return "bool"; }
+      if (e.Op == "Count") { return "long"; }
+      return TypeOf(e.AggregateColumn ?? "", new QueryPlan { ColumnTypes = e.ColumnTypes });
+    }
+    if (e.Kind == "Negate") { return ExprType(e.Args[0], plan); }
+    if (e.Kind == "Call") {
+      var function = e.Function ?? "";
+      // A conversion answers its target's type, whatever it read.
+      if (function == "Convert.ToInt" || function == "Cast.ToInt") { return "int"; }
+      if (function == "Convert.ToInt64" || function == "Cast.ToLong") { return "long"; }
+      if (function == "Convert.ToDecimal" || function == "Cast.ToDecimal") { return "decimal"; }
+      if (function == "Convert.ToDouble" || function == "Cast.ToDouble") { return "double"; }
+      if (function == "Convert.ToBool") { return "bool"; }
+      if (function == "Convert.ToString") { return "string"; }
+      // A date moved, or its day, is the date's own type.
+      if (function.StartsWith("Date.Add") || function == "Date.Date") { return ExprType(e.Args[0], plan); }
+      if (function.StartsWith("Date.") || function == "Text.Length" || function == "Math.Sign") { return "int"; }
+      if (function == "Math.Pow" || function == "Math.Sqrt") { return "double"; }
+      if (function == "Math.Min" || function == "Math.Max" || function == "Math.Clamp") {
+        var widest = ExprType(e.Args[0], plan);
+        foreach (var operand in e.Args) { widest = Wider(widest, ExprType(operand, plan)); }
+        return widest;
+      }
+      if (function == "Text.IsEmpty" || function == "Text.IsBlank" || function == "Text.Like") { return "bool"; }
+      if (function.StartsWith("Text.")) { return "string"; }
+      return ExprType(e.Args[0], plan);
+    }
+    if (e.Kind == "Concat") { return "string"; }
+    // A rank or a count is whole; an average is a decimal; the rest answer their value's type.
+    if (e.Kind == "Window") {
+      var windowFunction = e.Function ?? "";
+      if (windowFunction == "RowNumber" || windowFunction == "Rank" || windowFunction == "DenseRank" || windowFunction == "Count") { return "int"; }
+      if (windowFunction == "Avg") { return "decimal"; }
+      return e.Args.Count > 0 ? ExprType(e.Args[0], plan) : "";
+    }
+    if (e.Kind == "Case") { return ExprType(e.Args[1], plan); }
+    if (e.Kind == "Coalesce") { return ExprType(e.Args[0], plan); }
+    if (e.Kind == "Arith") {
+      var left = ExprType(e.Args[0], plan);
+      var right = ExprType(e.Args[1], plan);
+      if (IsWhole(left) && IsWhole(right)) { return left == "long" || right == "long" ? "long" : "int"; }
+      return left == "double" || right == "double" ? "double" : "decimal";
+    }
+    return "";
+  }
+
+  bool IsWhole(string type) { return type == "int" || type == "long"; }
+
+  // The type two numbers widen to, as C# widens them: whole numbers stay whole, a double makes a double, anything else a decimal.
+  string Wider(string left, string right) {
+    if (IsWhole(left) && IsWhole(right)) { return left == "long" || right == "long" ? "long" : "int"; }
+    return left == "double" || right == "double" ? "double" : "decimal";
+  }
+
+  // The functions this package declares in `Functions`, each meaning what the platform's does. A
+  // TIMESTAMP_NTZ holds the UTC wall time the platform stores, so its parts are the UTC parts; ROUND takes a decimal
+  // midpoint away from zero, as the platform does.
+  string Call(string function, string arg) {
+    if (function == "Date.Year") { return "EXTRACT(YEAR FROM " + arg + ")"; }
+    if (function == "Date.Month") { return "EXTRACT(MONTH FROM " + arg + ")"; }
+    if (function == "Date.Day") { return "EXTRACT(DAY FROM " + arg + ")"; }
+    if (function == "Date.Hour") { return "EXTRACT(HOUR FROM " + arg + ")"; }
+    if (function == "Date.Minute") { return "EXTRACT(MINUTE FROM " + arg + ")"; }
+    // Whole seconds, as C#'s Second is — said outright rather than left to the engine's EXTRACT, which may carry a fraction.
+    if (function == "Date.Second") { return "FLOOR(EXTRACT(SECOND FROM " + arg + "))"; }
+    if (function == "Math.Round") { return "ROUND(" + arg + ")"; }
+    if (function == "Math.Floor") { return "FLOOR(" + arg + ")"; }
+    if (function == "Math.Ceiling") { return "CEIL(" + arg + ")"; }
+    if (function == "Math.Abs") { return "ABS(" + arg + ")"; }
+    if (function == "Math.Truncate") { return "TRUNC(" + arg + ")"; }
+    if (function == "Math.Sign") { return "SIGN(" + arg + ")"; }
+    // DAYOFWEEKISO is Monday 1 to Sunday 7 whatever the session's WEEK_START says, so `% 7` is C#'s
+    // numbering, Sunday 0. A day number is the calendar days since 1 January of year 1.
+    if (function == "Date.Date") { return "DATE_TRUNC('day', " + arg + ")"; }
+    if (function == "Date.DayOfWeek") { return "(DAYOFWEEKISO(" + arg + ") % 7)"; }
+    if (function == "Date.DayOfYear") { return "DAYOFYEAR(" + arg + ")"; }
+    if (function == "Date.DayNumber") { return "DATEDIFF(day, TO_DATE('0001-01-01'), " + arg + ")"; }
+    throw new ValidationException("the Snowflake translator does not call " + function + " — it is not in this package's Functions.");
+  }
+}

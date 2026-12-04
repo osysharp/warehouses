@@ -162,12 +162,11 @@ CREATE VIEW SALES.APP_EXPORTS.ORDERS_CURRENT AS
 
 | file | what it is |
 |---|---|
-| `model/SnowflakeConnection.osy` | `abstract class SnowflakeConnection` — the account settings, key-pair authentication and the statement client a source and an export share |
+| `model/SnowflakeConnection.osy` | `abstract class SnowflakeConnection` — the account settings, key-pair authentication and the statement client a source and an export share; the SQL API's request and response shapes are its nested classes (`SnowflakeConnection.StatementRequest`, `.StatementResponse`, …) |
 | `model/SnowflakeSource.osy` | `class SnowflakeSource : SnowflakeConnection, IEntitySource` — runs a query plan through Snowflake's SQL API and hands back its rows; describes a database's tables |
 | `model/SnowflakeExport.osy` | `class SnowflakeExport : SnowflakeConnection, IExportSink` — creates and widens the export's table, and merges each batch into it |
-| `model/SnowflakeSql.osy` | `class SnowflakeSql` — translates a query plan into one Snowflake statement with bound values |
+| `model/SnowflakeSql.osy` | `class SnowflakeSql` — translates a query plan into one Snowflake statement with bound values (`SnowflakeSql.BoundStatement`, its `BoundValue`s); its parts `SnowflakeSql.Expressions.osy` and `SnowflakeSql.Operands.osy` write the expressions and what the statement reads |
 | `model/SnowflakeValues.osy` | `class SnowflakeValues` — decodes the SQL API's value encodings (dates as day counts, timestamps as epoch seconds) |
-| `model/SnowflakeResponses.osy` | the SQL API's response shapes |
 
 What the statements guarantee:
 

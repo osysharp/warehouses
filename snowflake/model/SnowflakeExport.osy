@@ -30,10 +30,10 @@ public class SnowflakeExport : SnowflakeConnection, IExportSink {
     foreach (var column in schema.Columns) { definitions.Add(Quote(column.Name) + " " + ColumnType(column.Type)); }
     definitions.Add(Quote("_SEQUENCE") + " NUMBER(38,0) NOT NULL");
     definitions.Add(Quote("_DELETED") + " BOOLEAN NOT NULL");
-    Run(new SnowflakeStatement { Sql = "CREATE TABLE IF NOT EXISTS " + Target() + " (" + string.Join(", ", definitions) + ")" }, headers);
+    Run(new SnowflakeSql.BoundStatement { Sql = "CREATE TABLE IF NOT EXISTS " + Target() + " (" + string.Join(", ", definitions) + ")" }, headers);
     // A table made for an earlier version of the export gains the columns added since; one it already has is left alone.
     foreach (var column in schema.Columns) {
-      Run(new SnowflakeStatement {
+      Run(new SnowflakeSql.BoundStatement {
         Sql = "ALTER TABLE " + Target() + " ADD COLUMN IF NOT EXISTS " + Quote(column.Name) + " " + ColumnType(column.Type)
       }, headers);
     }
@@ -46,7 +46,7 @@ public class SnowflakeExport : SnowflakeConnection, IExportSink {
 
     // Every value is bound as text and converted in the select list, so a decimal or an instant arrives exactly as the
     // platform wrote it. A delete binds its key and nothing else.
-    List<SnowflakeBinding> bound = [];
+    List<SnowflakeSql.BoundValue> bound = [];
     List<string> rows = [];
     foreach (var change in changes) {
       var deleted = change.Op == "Delete";
@@ -59,12 +59,12 @@ public class SnowflakeExport : SnowflakeConnection, IExportSink {
         } else if (!deleted) {
           value = change.Values[index];
         }
-        bound.Add(new SnowflakeBinding { Value = value });
+        bound.Add(new SnowflakeSql.BoundValue { Value = value });
         markers.Add("?");
         index = index + 1;
       }
-      bound.Add(new SnowflakeBinding { Value = Convert.ToString(change.Sequence) });
-      bound.Add(new SnowflakeBinding { Value = deleted ? "true" : "false" });
+      bound.Add(new SnowflakeSql.BoundValue { Value = Convert.ToString(change.Sequence) });
+      bound.Add(new SnowflakeSql.BoundValue { Value = deleted ? "true" : "false" });
       markers.Add("?");
       markers.Add("?");
       rows.Add("(" + string.Join(", ", markers) + ")");
@@ -99,7 +99,7 @@ public class SnowflakeExport : SnowflakeConnection, IExportSink {
       + " FROM VALUES " + string.Join(", ", rows) + ") AS s ON t." + key + " = s." + key
       + " WHEN MATCHED AND s." + sequence + " > t." + sequence + " THEN UPDATE SET " + string.Join(", ", sets)
       + " WHEN NOT MATCHED THEN INSERT (" + string.Join(", ", names) + ") VALUES (" + string.Join(", ", inserted) + ")";
-    Run(new SnowflakeStatement { Sql = sql, Bindings = bound }, Headers());
+    Run(new SnowflakeSql.BoundStatement { Sql = sql, Bindings = bound }, Headers());
   }
 
   // The newest change of each row in the batch, in the order the rows first appear. A MERGE whose source holds one row

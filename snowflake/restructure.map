@@ -1,0 +1,13 @@
+# restructure.map — written by `osy restructure --apply`: old key -> new key, one line per moved declaration.
+# Read by the deploy and by repository checks that key by name. Keep it until the deployed move has passed them.
+Osysharp.Warehouses.Snowflake.SnowflakeBinding -> Osysharp.Warehouses.Snowflake.SnowflakeSql.BoundValue
+Osysharp.Warehouses.Snowflake.SnowflakeColumnType -> Osysharp.Warehouses.Snowflake.SnowflakeConnection.ResultColumn
+Osysharp.Warehouses.Snowflake.SnowflakeJwtClaims -> Osysharp.Warehouses.Snowflake.SnowflakeConnection.JwtClaims
+Osysharp.Warehouses.Snowflake.SnowflakeJwtHeader -> Osysharp.Warehouses.Snowflake.SnowflakeConnection.JwtHeader
+Osysharp.Warehouses.Snowflake.SnowflakePartitionData -> Osysharp.Warehouses.Snowflake.SnowflakeConnection.PartitionData
+Osysharp.Warehouses.Snowflake.SnowflakePartitionInfo -> Osysharp.Warehouses.Snowflake.SnowflakeConnection.ResultPartition
+Osysharp.Warehouses.Snowflake.SnowflakeResult -> Osysharp.Warehouses.Snowflake.SnowflakeConnection.StatementResponse
+Osysharp.Warehouses.Snowflake.SnowflakeResultMetaData -> Osysharp.Warehouses.Snowflake.SnowflakeConnection.ResultMetaData
+Osysharp.Warehouses.Snowflake.SnowflakeStatement -> Osysharp.Warehouses.Snowflake.SnowflakeSql.BoundStatement
+Osysharp.Warehouses.Snowflake.SnowflakeStatementRequest -> Osysharp.Warehouses.Snowflake.SnowflakeConnection.StatementRequest
+Osysharp.Warehouses.Snowflake.SnowflakeStats -> Osysharp.Warehouses.Snowflake.SnowflakeConnection.ResultStats

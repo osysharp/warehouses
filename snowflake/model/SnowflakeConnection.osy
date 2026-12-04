@@ -29,7 +29,7 @@ public abstract class SnowflakeConnection {
   // checked again after a pause that doubles from a quarter of a second to eight seconds. Snowflake cancels a statement
   // that outlives `TimeoutSeconds` and answers with an error, so the checks end there; a minute's grace past it covers a
   // status that is slow to catch up.
-  protected SnowflakeResult Run(SnowflakeStatement statement, Dictionary<string, string> headers) {
+  protected StatementResponse Run(SnowflakeSql.BoundStatement statement, Dictionary<string, string> headers) {
     var r = Http.Post(Host() + "/api/v2/statements", Body(statement), "application/json", headers);
     var pause = TimeSpan.FromMilliseconds(250);
     var giveUpAt = DateTime.UtcNow.AddSeconds(TimeoutSeconds + 60);
@@ -40,23 +40,23 @@ public abstract class SnowflakeConnection {
       }
       await Task.Delay(pause);
       if (pause.TotalSeconds < 8) { pause = pause * 2; }
-      var pending = JsonSerializer.Deserialize<SnowflakeResult>(r.Body);
+      var pending = JsonSerializer.Deserialize<StatementResponse>(r.Body);
       var status = pending.StatementStatusUrl ?? ("/api/v2/statements/" + (pending.StatementHandle ?? ""));
       r = Http.Get(Host() + status, headers);
     }
     if (!r.IsSuccess) { throw new ExternalServiceException(Failure("a statement", r)); }
-    return JsonSerializer.Deserialize<SnowflakeResult>(r.Body);
+    return JsonSerializer.Deserialize<StatementResponse>(r.Body);
   }
 
   // A later partition of a result. Its body is the rows alone — an array of rows, or an object holding them.
-  protected List<List<string?>> Partition(SnowflakeResult result, int partition, Dictionary<string, string> headers) {
+  protected List<List<string?>> Partition(StatementResponse result, int partition, Dictionary<string, string> headers) {
     var r = Http.Get(Host() + "/api/v2/statements/" + (result.StatementHandle ?? "") + "?partition=" + Convert.ToString(partition), headers);
     if (!r.IsSuccess) { throw new ExternalServiceException(Failure("result partition " + Convert.ToString(partition), r)); }
     if (r.Body.Trim().StartsWith("[")) { return JsonSerializer.Deserialize<List<List<string?>>>(r.Body); }
-    return JsonSerializer.Deserialize<SnowflakePartitionData>(r.Body).Data;
+    return JsonSerializer.Deserialize<PartitionData>(r.Body).Data;
   }
 
-  protected List<List<string?>> AllRows(SnowflakeResult result, Dictionary<string, string> headers) {
+  protected List<List<string?>> AllRows(StatementResponse result, Dictionary<string, string> headers) {
     List<List<string?>> rows = [];
     foreach (var values in result.Data) { rows.Add(values); }
     var partitions = PartitionCount(result);
@@ -68,13 +68,13 @@ public abstract class SnowflakeConnection {
     return rows;
   }
 
-  protected int PartitionCount(SnowflakeResult result) {
+  protected int PartitionCount(StatementResponse result) {
     var meta = result.ResultSetMetaData;
     if (meta == null) { return 1; }
     return meta.PartitionInfo.Count;
   }
 
-  protected List<string> TypesOf(SnowflakeResult result) {
+  protected List<string> TypesOf(StatementResponse result) {
     List<string> types = [];
     var meta = result.ResultSetMetaData;
     if (meta == null) { return types; }
@@ -82,15 +82,15 @@ public abstract class SnowflakeConnection {
     return types;
   }
 
-  string Body(SnowflakeStatement statement) {
+  string Body(SnowflakeSql.BoundStatement statement) {
     // `Bindings` is null until there is something to bind, so a statement that binds nothing sends no `bindings` at all.
-    var request = new SnowflakeStatementRequest {
+    var request = new StatementRequest {
       Statement = statement.Sql, Timeout = TimeoutSeconds,
       Warehouse = Setting(Warehouse), Database = Setting(Database), Schema = Setting(Schema), Role = Setting(Role),
       Bindings = null
     };
     if (statement.Bindings.Count > 0) {
-      var bound = new Dictionary<string, SnowflakeBinding>();
+      var bound = new Dictionary<string, SnowflakeSql.BoundValue>();
       var position = 1;
       foreach (var binding in statement.Bindings) {
         bound.Add(Convert.ToString(position), binding);
@@ -125,8 +125,8 @@ public abstract class SnowflakeConnection {
     if (dot >= 0) { account = account.Substring(0, dot); }
     var subject = account + "." + User.ToUpper();
     var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-    var header = Base64Url(Text.ToBytes(JsonSerializer.Serialize(new SnowflakeJwtHeader())));
-    var claims = new SnowflakeJwtClaims {
+    var header = Base64Url(Text.ToBytes(JsonSerializer.Serialize(new JwtHeader())));
+    var claims = new JwtClaims {
       Issuer = subject + "." + PublicKeyFingerprint, Subject = subject, IssuedAt = now, ExpiresAt = now + 3540
     };
     var payload = Base64Url(Text.ToBytes(JsonSerializer.Serialize(claims)));
@@ -149,5 +149,82 @@ public abstract class SnowflakeConnection {
 
   protected string Quote(string identifier) {
     return "\"" + identifier.Replace("\"", "\"\"") + "\"";
+  }
+
+  /// The body of a request to Snowflake's SQL API that runs one statement. A setting left null is not sent, so the
+  /// user's default warehouse, database, schema or role applies.
+  public class StatementRequest {
+    [ExternalName("statement")] public string Statement = "";
+    /// Seconds Snowflake lets the statement run before it cancels it.
+    [ExternalName("timeout")] public int Timeout;
+    [ExternalName("warehouse")] public string? Warehouse;
+    [ExternalName("database")] public string? Database;
+    [ExternalName("schema")] public string? Schema;
+    [ExternalName("role")] public string? Role;
+    /// The bound values, keyed by their position in the statement, counting from "1". Null when the statement binds none.
+    [ExternalName("bindings")] public Dictionary<string, SnowflakeSql.BoundValue>? Bindings;
+  }
+
+  /// A key-pair JWT's header, as Snowflake requires it.
+  public class JwtHeader {
+    [ExternalName("alg")] public string Algorithm = "RS256";
+    [ExternalName("typ")] public string Type = "JWT";
+  }
+
+  /// A key-pair JWT's claims: who it is issued for — the account, the user and the fingerprint of their public key — and
+  /// when it is valid, in seconds since the Unix epoch.
+  public class JwtClaims {
+    [ExternalName("iss")] public string Issuer = "";
+    [ExternalName("sub")] public string Subject = "";
+    [ExternalName("iat")] public long IssuedAt;
+    [ExternalName("exp")] public long ExpiresAt;
+  }
+
+  /// A response from Snowflake's SQL API: a finished statement's first partition of rows and what describes them, or —
+  /// with status 202 — the handle of one still running.
+  public class StatementResponse {
+    public string? Code;
+    public string? Message;
+    public string? SqlState;
+    public string? StatementHandle;
+    public string? StatementStatusUrl;
+    public ResultMetaData? ResultSetMetaData;
+    public List<List<string?>> Data = [];
+    /// A DML statement's row counts — null for a query.
+    public ResultStats? Stats;
+  }
+
+  /// How many rows a result has, the type of each column, and the partitions the rows are split into.
+  public class ResultMetaData {
+    public long NumRows;
+    public List<ResultColumn> RowType = [];
+    public List<ResultPartition> PartitionInfo = [];
+  }
+
+  /// One result column: its name and its Snowflake type (`fixed`, `real`, `text`, `boolean`, `date`, `time`,
+  /// `timestamp_ntz`, `timestamp_ltz`, `timestamp_tz`, …).
+  public class ResultColumn {
+    public string Name = "";
+    public string Type = "";
+    public bool Nullable;
+  }
+
+  /// One partition of a result. The first arrives with the statement; each later one is fetched by its index.
+  public class ResultPartition {
+    public long RowCount;
+    public long UncompressedSize;
+  }
+
+  /// A later partition, when it arrives wrapped in an object rather than as a bare array of rows.
+  public class PartitionData {
+    public List<List<string?>> Data = [];
+  }
+
+  /// What a DML statement changed, as the SQL API reports it in `stats`.
+  public class ResultStats {
+    public long NumRowsInserted;
+    public long NumRowsUpdated;
+    public long NumRowsDeleted;
+    public long NumDuplicateRowsUpdated;
   }
 }

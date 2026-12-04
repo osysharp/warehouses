@@ -66,18 +66,18 @@ public class SnowflakeSource : SnowflakeConnection, IWritableEntitySource {
 
     var columnsSql = "SELECT TABLE_SCHEMA, TABLE_NAME, COLUMN_NAME, DATA_TYPE, NUMERIC_SCALE, IS_NULLABLE FROM "
                    + Quote(Database) + ".INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA <> 'INFORMATION_SCHEMA'";
-    List<SnowflakeBinding> bindings = [];
+    List<SnowflakeSql.BoundValue> bindings = [];
     if (Schema != "") {
       columnsSql = columnsSql + " AND TABLE_SCHEMA = ?";
-      bindings.Add(new SnowflakeBinding { Type = "TEXT", Value = Schema });
+      bindings.Add(new SnowflakeSql.BoundValue { Type = "TEXT", Value = Schema });
     }
     columnsSql = columnsSql + " ORDER BY TABLE_SCHEMA, TABLE_NAME, ORDINAL_POSITION";
-    var columns = Run(new SnowflakeStatement { Sql = columnsSql, Bindings = bindings }, headers);
+    var columns = Run(new SnowflakeSql.BoundStatement { Sql = columnsSql, Bindings = bindings }, headers);
 
     var keysSql = Schema == ""
       ? "SHOW PRIMARY KEYS IN DATABASE " + Quote(Database)
       : "SHOW PRIMARY KEYS IN SCHEMA " + Quote(Database) + "." + Quote(Schema);
-    var keyResult = Run(new SnowflakeStatement { Sql = keysSql }, headers);
+    var keyResult = Run(new SnowflakeSql.BoundStatement { Sql = keysSql }, headers);
     var keyTypes = TypesOf(keyResult);
     List<string> keys = [];
     foreach (var row in AllRows(keyResult, headers)) {
@@ -115,7 +115,7 @@ public class SnowflakeSource : SnowflakeConnection, IWritableEntitySource {
   }
 
   // The value in a named column of a result row, matched without regard to case.
-  string Cell(List<string?> row, SnowflakeResult result, string name) {
+  string Cell(List<string?> row, SnowflakeConnection.StatementResponse result, string name) {
     var meta = result.ResultSetMetaData;
     if (meta == null) { return ""; }
     var index = 0;

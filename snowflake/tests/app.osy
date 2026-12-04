@@ -6,7 +6,7 @@ app SnowflakeKitTests {
   tests "**/*.test.osy";
   use Osysharp.Http;
   use Osysharp.Sources;
-  use Osysharp.Warehouses.Snowflake@0 {
+  use Osysharp.Warehouses.Snowflake@1 {
     egress "*.snowflakecomputing.com";
     secret "SnowflakePrivateKey";
   }

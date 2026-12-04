@@ -4,10 +4,11 @@
 //
 // It asks for one host and one secret, and an app that uses it grants them or does not compile.
 package Osysharp.Warehouses.Snowflake {
-  version "0.4.0";
-  minPlatform "0.15.0";
+  version "1.0.0";
+  minPlatform "0.28.0";
   summary     "Snowflake as a data source and an export destination: entities read from a warehouse, and changes merged into its tables.";
 
+  layout "Osysharp.Warehouses.Snowflake" members;
   model "model/*.osy";
   use Osysharp.Http;
   use Osysharp.Sources;

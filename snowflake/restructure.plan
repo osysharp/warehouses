@@ -1,0 +1,71 @@
+# restructure.plan — Osysharp.Warehouses.Snowflake
+# Written by `osy restructure --plan`. It changes no source: review it in a diff, then choose
+#   a home: add `pin <Name> -> <Type>` under "pins";
+#   a name: edit the third column of its line in the rename list;
+#   a class or an actor stays a type where it is: add `keep <Name>` under "pins";
+#   a narrower member: add `private <Name>` or `internal <Name>` under "pins" (the tool never narrows by itself).
+# Run `osy restructure --plan` again: it keeps your lines and checks each one.
+# `osy restructure --apply` moves exactly the rows below, and refuses a plan the code no longer gives.
+#
+# folder: the whole package
+# 16 declarations: 11 given a home (0 as instance members, 0 beside their type), 0 tied, 0 with no home, 5 stay.
+# names: 11 renamed, 0 need a name, 0 keep theirs.
+
+## docs — 2 pages read, 11 osy samples: rewritten by --apply through the same map; a part of a sample that does not parse is left as it is
+../../Docs/reference/config/snowflake.md
+README.md
+# left untouched, does not parse as Osy#: ../../Docs/reference/config/snowflake.md:36
+# left untouched, does not parse as Osy#: ../../Docs/reference/config/snowflake.md:127
+# left untouched, does not parse as Osy#: README.md:111
+
+## homes — name, kind, home, as; why; how many references name it
+SnowflakeBinding           class     -> SnowflakeSql        nested class        # pinned · 49 references in 5 files
+SnowflakeColumnType        class     -> SnowflakeConnection nested class        # pinned · 1 reference in 1 file
+SnowflakeJwtClaims         class     -> SnowflakeConnection nested class        # its users · 1 reference in 1 file
+SnowflakeJwtHeader         class     -> SnowflakeConnection nested class        # its users · 1 reference in 1 file
+SnowflakePartitionData     class     -> SnowflakeConnection nested class        # its users · 1 reference in 1 file
+SnowflakePartitionInfo     class     -> SnowflakeConnection nested class        # pinned · 1 reference in 1 file
+SnowflakeResult            class     -> SnowflakeConnection nested class        # pinned · 8 references in 2 files
+SnowflakeResultMetaData    class     -> SnowflakeConnection nested class        # pinned · 1 reference in 1 file
+SnowflakeStatement         class     -> SnowflakeSql        nested class        # pinned · 10 references in 4 files
+SnowflakeStatementRequest  class     -> SnowflakeConnection nested class        # its users · 1 reference in 1 file
+SnowflakeStats             class     -> SnowflakeConnection nested class        # pinned · 1 reference in 1 file
+
+## stays
+SnowflakeConnection        class     # a class with behaviour stays its own type
+SnowflakeExport            class     # a class with behaviour stays its own type
+SnowflakeSource            class     # a class with behaviour stays its own type
+SnowflakeSql               class     # a class with behaviour stays its own type
+SnowflakeValues            class     # a class with behaviour stays its own type
+
+## ties — nothing is guessed: each stays where it is until you pin it
+
+## no home — nothing ties it to one of the folder's types; it stays
+
+## could be instance — its first parameter is its home, but it is published by name, a saga undo calls it, it has overloads or a caller passes null, so it stays static
+
+## could be private — every reference is inside its home; the tool never narrows, a reviewer may (`private <Name>` under "pins")
+
+## internal components — public, and drawn only by the package's own components: --apply writes `internal component` (a public component is the package's surface; draw it from an app, or name it in the package's docs, to keep it public)
+
+## pins
+pin SnowflakeBinding -> SnowflakeSql
+pin SnowflakeColumnType -> SnowflakeConnection
+pin SnowflakePartitionInfo -> SnowflakeConnection
+pin SnowflakeResult -> SnowflakeConnection
+pin SnowflakeResultMetaData -> SnowflakeConnection
+pin SnowflakeStatement -> SnowflakeSql
+pin SnowflakeStats -> SnowflakeConnection
+
+## rename list — old name, the tool's proposal, the name it gets. Edit the third column to choose another.
+SnowflakeBinding           SnowflakeSql.SnowflakeBinding                  SnowflakeSql.BoundValue                        # needs a name: one word (candidate `Binding`); yours
+SnowflakeColumnType        SnowflakeConnection.ColumnType                 SnowflakeConnection.ResultColumn               # yours
+SnowflakeJwtClaims         SnowflakeConnection.JwtClaims                  SnowflakeConnection.JwtClaims
+SnowflakeJwtHeader         SnowflakeConnection.JwtHeader                  SnowflakeConnection.JwtHeader
+SnowflakePartitionData     SnowflakeConnection.PartitionData              SnowflakeConnection.PartitionData
+SnowflakePartitionInfo     SnowflakeConnection.PartitionInfo              SnowflakeConnection.ResultPartition            # yours
+SnowflakeResult            SnowflakeConnection.SnowflakeResult            SnowflakeConnection.StatementResponse          # needs a name: one word (candidate `Result`); yours
+SnowflakeResultMetaData    SnowflakeConnection.ResultMetaData             SnowflakeConnection.ResultMetaData
+SnowflakeStatement         SnowflakeSql.SnowflakeStatement                SnowflakeSql.BoundStatement                    # needs a name: one word (candidate `Statement`); yours
+SnowflakeStatementRequest  SnowflakeConnection.StatementRequest           SnowflakeConnection.StatementRequest
+SnowflakeStats             SnowflakeConnection.SnowflakeStats             SnowflakeConnection.ResultStats                # needs a name: one word (candidate `Stats`); yours
