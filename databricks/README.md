@@ -148,11 +148,10 @@ CREATE VIEW main.app_exports.orders_current AS
 
 | file | what it is |
 |---|---|
-| `model/DatabricksConnection.osy` | `abstract class DatabricksConnection` — the workspace settings, the bearer token and the statement client a source and an export share |
+| `model/DatabricksConnection.osy` | `abstract class DatabricksConnection` — the workspace settings, the bearer token and the statement client a source and an export share; the API's request and response shapes are its nested classes (`DatabricksConnection.StatementRequest`, `.StatementResponse`, …) |
 | `model/DatabricksSource.osy` | `class DatabricksSource : DatabricksConnection, IWritableEntitySource` — runs a query plan through the SQL Statement Execution API and hands back its rows, or runs an update or delete and answers the `num_affected_rows` the warehouse reports; describes a catalog's tables |
 | `model/DatabricksExport.osy` | `class DatabricksExport : DatabricksConnection, IExportSink` — creates and widens the export's table, and merges each batch into it |
-| `model/DatabricksSql.osy` | `class DatabricksSql` — translates a query plan into one Databricks SQL statement with named, typed parameters |
-| `model/DatabricksResponses.osy` | the SQL Statement Execution API's response shapes |
+| `model/DatabricksSql.osy` | `class DatabricksSql` — translates a query plan into one Databricks SQL statement with named, typed parameters (`DatabricksSql.BoundStatement`, its `BoundValue`s); its parts `DatabricksSql.Expressions.osy` and `DatabricksSql.Operands.osy` write the expressions and what the statement reads |
 
 What the statements guarantee:
 

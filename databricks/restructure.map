@@ -1,0 +1,12 @@
+# restructure.map — written by `osy restructure --apply`: old key -> new key, one line per moved declaration.
+# Read by the deploy and by repository checks that key by name. Keep it until the deployed move has passed them.
+Osysharp.Warehouses.Databricks.DatabricksColumn -> Osysharp.Warehouses.Databricks.DatabricksConnection.ResultColumn
+Osysharp.Warehouses.Databricks.DatabricksError -> Osysharp.Warehouses.Databricks.DatabricksConnection.StatementError
+Osysharp.Warehouses.Databricks.DatabricksManifest -> Osysharp.Warehouses.Databricks.DatabricksConnection.ResultManifest
+Osysharp.Warehouses.Databricks.DatabricksParameter -> Osysharp.Warehouses.Databricks.DatabricksSql.BoundValue
+Osysharp.Warehouses.Databricks.DatabricksResultChunk -> Osysharp.Warehouses.Databricks.DatabricksConnection.ResultChunk
+Osysharp.Warehouses.Databricks.DatabricksSchema -> Osysharp.Warehouses.Databricks.DatabricksConnection.ResultSchema
+Osysharp.Warehouses.Databricks.DatabricksStatement -> Osysharp.Warehouses.Databricks.DatabricksSql.BoundStatement
+Osysharp.Warehouses.Databricks.DatabricksStatementRequest -> Osysharp.Warehouses.Databricks.DatabricksConnection.StatementRequest
+Osysharp.Warehouses.Databricks.DatabricksStatementResponse -> Osysharp.Warehouses.Databricks.DatabricksConnection.StatementResponse
+Osysharp.Warehouses.Databricks.DatabricksStatus -> Osysharp.Warehouses.Databricks.DatabricksConnection.StatementStatus

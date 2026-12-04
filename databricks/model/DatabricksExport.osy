@@ -28,7 +28,7 @@ public class DatabricksExport : DatabricksConnection, IExportSink {
     foreach (var column in schema.Columns) { definitions.Add(Quote(column.Name) + " " + ColumnType(column.Type)); }
     definitions.Add(Quote("_sequence") + " BIGINT NOT NULL");
     definitions.Add(Quote("_deleted") + " BOOLEAN NOT NULL");
-    List<DatabricksParameter> none = [];
+    List<DatabricksSql.BoundValue> none = [];
     Run("CREATE TABLE IF NOT EXISTS " + Target() + " (" + string.Join(", ", definitions) + ")", none, headers);
 
     // A table made for an earlier version of the export gains the columns added since. Databricks has no `ADD COLUMN IF
@@ -59,7 +59,7 @@ public class DatabricksExport : DatabricksConnection, IExportSink {
 
     // Every value is bound as a STRING and cast in the select list, so a decimal or an instant arrives exactly as the
     // platform wrote it. A delete binds its key and nothing else.
-    List<DatabricksParameter> parameters = [];
+    List<DatabricksSql.BoundValue> parameters = [];
     List<string> rows = [];
     foreach (var change in changes) {
       var deleted = change.Op == "Delete";
@@ -119,9 +119,9 @@ public class DatabricksExport : DatabricksConnection, IExportSink {
   }
 
   // Binds a value under the next marker and answers the marker.
-  string Bind(List<DatabricksParameter> parameters, string? value) {
+  string Bind(List<DatabricksSql.BoundValue> parameters, string? value) {
     var name = "p" + Convert.ToString(parameters.Count);
-    parameters.Add(new DatabricksParameter { Name = name, Type = "STRING", Value = value });
+    parameters.Add(new DatabricksSql.BoundValue { Name = name, Type = "STRING", Value = value });
     return ":" + name;
   }
 

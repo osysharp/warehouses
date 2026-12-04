@@ -6,7 +6,7 @@ app DatabricksKitTests {
   tests "**/*.test.osy";
   use Osysharp.Http;
   use Osysharp.Sources;
-  use Osysharp.Warehouses.Databricks@0 {
+  use Osysharp.Warehouses.Databricks@1 {
     egress "*.cloud.databricks.com";
     egress "*.azuredatabricks.net";
     egress "*.gcp.databricks.com";

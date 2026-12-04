@@ -79,7 +79,7 @@ public class DatabricksSource : DatabricksConnection, IWritableEntitySource {
   /// `VARIANT`, `INTERVAL`) is left out.
   public SourceSchema DescribeSchema() {
     var headers = Headers();
-    List<DatabricksParameter> parameters = [];
+    List<DatabricksSql.BoundValue> parameters = [];
     var columnsSql = "SELECT table_schema, table_name, column_name, data_type, is_nullable FROM information_schema.columns "
                    + "WHERE table_schema <> 'information_schema'";
     var keysSql = "SELECT k.table_schema, k.table_name, k.column_name FROM information_schema.key_column_usage k "
@@ -87,7 +87,7 @@ public class DatabricksSource : DatabricksConnection, IWritableEntitySource {
                 + "AND t.constraint_schema = k.constraint_schema AND t.constraint_name = k.constraint_name "
                 + "WHERE t.constraint_type = 'PRIMARY KEY'";
     if (Schema != "") {
-      parameters.Add(new DatabricksParameter { Name = "schema", Type = "STRING", Value = Schema });
+      parameters.Add(new DatabricksSql.BoundValue { Name = "schema", Type = "STRING", Value = Schema });
       columnsSql = columnsSql + " AND table_schema = :schema";
       keysSql = keysSql + " AND k.table_schema = :schema";
     }

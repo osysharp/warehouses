@@ -25,10 +25,10 @@ public abstract class DatabricksConnection {
   // Sends one statement and returns its response once it has finished. The first request waits up to `WaitSeconds`;
   // after that the status is checked again after a pause that doubles from a quarter of a second to eight seconds. A
   // statement still running after `TimeoutSeconds` is cancelled, so it stops using the warehouse, and the call fails.
-  protected DatabricksStatementResponse Run(string sql, List<DatabricksParameter> parameters, Dictionary<string, string> headers) {
+  protected StatementResponse Run(string sql, List<DatabricksSql.BoundValue> parameters, Dictionary<string, string> headers) {
     var r = Http.Post(Url("/api/2.0/sql/statements"), Body(sql, parameters), "application/json", headers);
     if (!r.IsSuccess) { throw new ExternalServiceException(Failure("a statement", r)); }
-    var response = JsonSerializer.Deserialize<DatabricksStatementResponse>(r.Body);
+    var response = JsonSerializer.Deserialize<StatementResponse>(r.Body);
     var pause = TimeSpan.FromMilliseconds(250);
     var giveUpAt = DateTime.UtcNow.AddSeconds(TimeoutSeconds);
     while (StateOf(response) == "PENDING" || StateOf(response) == "RUNNING") {
@@ -43,7 +43,7 @@ public abstract class DatabricksConnection {
       if (pause.TotalSeconds < 8) { pause = pause * 2; }
       var status = Http.Get(Url("/api/2.0/sql/statements/" + id), headers);
       if (!status.IsSuccess) { throw new ExternalServiceException(Failure("a status check", status)); }
-      response = JsonSerializer.Deserialize<DatabricksStatementResponse>(status.Body);
+      response = JsonSerializer.Deserialize<StatementResponse>(status.Body);
     }
     var state = StateOf(response);
     if (state != "SUCCEEDED") {
@@ -58,13 +58,13 @@ public abstract class DatabricksConnection {
     return response;
   }
 
-  protected DatabricksResultChunk Chunk(string link, Dictionary<string, string> headers) {
+  protected ResultChunk Chunk(string link, Dictionary<string, string> headers) {
     var r = Http.Get(Url(link), headers);
     if (!r.IsSuccess) { throw new ExternalServiceException(Failure("a result chunk", r)); }
-    return JsonSerializer.Deserialize<DatabricksResultChunk>(r.Body);
+    return JsonSerializer.Deserialize<ResultChunk>(r.Body);
   }
 
-  protected List<List<string?>> AllRows(DatabricksStatementResponse response, Dictionary<string, string> headers) {
+  protected List<List<string?>> AllRows(StatementResponse response, Dictionary<string, string> headers) {
     List<List<string?>> rows = [];
     var chunk = response.Result;
     while (chunk != null) {
@@ -79,15 +79,15 @@ public abstract class DatabricksConnection {
     return rows;
   }
 
-  string StateOf(DatabricksStatementResponse response) {
+  string StateOf(StatementResponse response) {
     var status = response.Status;
     if (status == null) { return ""; }
     return status.State;
   }
 
-  string Body(string sql, List<DatabricksParameter> parameters) {
+  string Body(string sql, List<DatabricksSql.BoundValue> parameters) {
     // `Parameters` is null until there is something to bind, so a statement that binds nothing sends no `parameters`.
-    var request = new DatabricksStatementRequest {
+    var request = new StatementRequest {
       Statement = sql, WarehouseId = WarehouseId, WaitTimeout = Convert.ToString(WaitSeconds) + "s",
       Catalog = Setting(Catalog), Schema = Setting(Schema), Parameters = null
     };
@@ -122,5 +122,66 @@ public abstract class DatabricksConnection {
 
   protected string Quote(string identifier) {
     return "`" + identifier.Replace("`", "``") + "`";
+  }
+
+  /// The body of a request to the SQL Statement Execution API that runs one statement, with its results inline as JSON
+  /// arrays. The request waits up to `WaitTimeout` for the statement to finish, and otherwise answers with its id so the
+  /// statement can be checked on. A catalog or schema left null is not sent, so the warehouse's default applies.
+  public class StatementRequest {
+    [ExternalName("statement")] public string Statement = "";
+    [ExternalName("warehouse_id")] public string WarehouseId = "";
+    /// How long the request waits, as the API spells it: `"30s"`, from `"5s"` to `"50s"`.
+    [ExternalName("wait_timeout")] public string WaitTimeout = "30s";
+    [ExternalName("on_wait_timeout")] public string OnWaitTimeout = "CONTINUE";
+    [ExternalName("disposition")] public string Disposition = "INLINE";
+    [ExternalName("format")] public string Format = "JSON_ARRAY";
+    [ExternalName("catalog")] public string? Catalog;
+    [ExternalName("schema")] public string? Schema;
+    /// The bound values, each named by the marker the statement uses for it. Null when the statement binds none.
+    [ExternalName("parameters")] public List<DatabricksSql.BoundValue>? Parameters;
+  }
+
+  /// A response from the SQL Statement Execution API: the statement's id and where it is, and — once it has succeeded —
+  /// what its columns are and its first chunk of rows.
+  public class StatementResponse {
+    [ExternalName("statement_id")] public string? StatementId;
+    public StatementStatus? Status;
+    public ResultManifest? Manifest;
+    public ResultChunk? Result;
+  }
+
+  /// Where a statement is — `PENDING`, `RUNNING`, `SUCCEEDED`, `FAILED`, `CANCELED` or `CLOSED` — and why, when it failed.
+  public class StatementStatus {
+    public string State = "";
+    public StatementError? Error;
+  }
+
+  public class StatementError {
+    [ExternalName("error_code")] public string? ErrorCode;
+    public string? Message;
+  }
+
+  /// The shape of a succeeded statement's result.
+  public class ResultManifest {
+    [ExternalName("total_chunk_count")] public int TotalChunkCount;
+    public ResultSchema? Schema;
+  }
+
+  public class ResultSchema {
+    public List<ResultColumn> Columns = [];
+  }
+
+  /// One result column: its name, its Databricks type name (`STRING`, `DECIMAL`, `TIMESTAMP`, …) and its position.
+  public class ResultColumn {
+    public string Name = "";
+    [ExternalName("type_name")] public string TypeName = "";
+    public int Position;
+  }
+
+  /// One chunk of rows. Every value is a string, or null. The next chunk, when there is one, is at `NextChunkInternalLink`.
+  public class ResultChunk {
+    [ExternalName("chunk_index")] public int ChunkIndex;
+    [ExternalName("data_array")] public List<List<string?>> DataArray = [];
+    [ExternalName("next_chunk_internal_link")] public string? NextChunkInternalLink;
   }
 }
